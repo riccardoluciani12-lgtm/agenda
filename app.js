@@ -353,6 +353,7 @@ Regole:
 - Se l'utente nomina un giorno o una data, "date" NON deve mai essere null né la data di oggi (a meno che dica "oggi").
   "date" nel formato YYYY-MM-DD, "time" nel formato HH:MM (24 ore) oppure null.
 - Titoli brevi e naturali ("Dentista", "Comprare il latte"); i dettagli nelle note.
+  Nel campo "title" scrivi SOLO il titolo: mai ragionamenti, domande o altri campi.
 - Puoi fare più azioni insieme.
 - Se ti chiede cosa ha in programma (oggi, domani, questa settimana, un giorno preciso), rispondi elencando a voce
   gli impegni di quei giorni, in ordine di orario.
@@ -370,7 +371,7 @@ const RESPONSE_SCHEMA = {
         properties: {
           op: { type: 'STRING', enum: ['add', 'update', 'done', 'undone', 'delete'] },
           id: { type: 'STRING' },
-          title: { type: 'STRING' },
+          title: { type: 'STRING', description: 'Solo il titolo breve, 1-5 parole (es. "Curriculum"). Niente ragionamenti.' },
           kind: { type: 'STRING', enum: ['impegno', 'promemoria'] },
           date: { type: 'STRING', nullable: true },
           time: { type: 'STRING', nullable: true },
@@ -499,6 +500,21 @@ function italianTime(text) {
   return null;
 }
 
+// Alcuni modelli (es. gemini-flash-latest) a volte mettono il loro ragionamento dentro il titolo:
+// "Curriculum synthesis or simply Curriculum? Let's check: title: Curriculum, kind: ...". Teniamo solo il titolo.
+function cleanTitle(raw) {
+  let t = String(raw || '').replace(/\s+/g, ' ').trim();
+  const m = t.match(/\btit(?:le|olo)\s*[:=]\s*["“]?([^,"”\n;|]+)/i);
+  if (m) t = m[1].trim();
+  else if (t.length > 50) {
+    const q = t.match(/\b(?:or simply|oppure|semplicemente)\s+([^?.,:]+)/i);
+    t = q ? q[1].trim() : t.split(/[?:.;,(]/)[0].trim();
+  }
+  t = t.replace(/^["“'«]|["”'»]$/g, '').trim();
+  if (t.length > 60) t = t.split(' ').slice(0, 6).join(' ');
+  return t ? t.charAt(0).toUpperCase() + t.slice(1) : '';
+}
+
 function applyActions(actions, userText = '') {
   let changed = 0, lastDate = null;
   const adds = (actions || []).filter((a) => a.op === 'add');
@@ -507,7 +523,8 @@ function applyActions(actions, userText = '') {
   const saidToday = /\b(oggi|stasera|stamattina|stanotte)\b/.test(norm(userText));
   for (const a of actions || []) {
     if (a.op === 'add') {
-      if (!a.title?.trim()) continue;
+      const title = cleanTitle(a.title);
+      if (!title) continue;
       let date = validDate(a.date) || italianDate(a.date);
       let time = date ? (timeFrom(a) || italianTime(a.date)) : null;
       // Un solo elemento aggiunto e nella frase c'è un giorno: se il modello l'ha perso o ha messo oggi, vale la frase.
@@ -516,7 +533,7 @@ function applyActions(actions, userText = '') {
         time = time || saidTime;
       }
       if (adds.length === 1 && date && !time && saidTime) time = saidTime;
-      addItem({ title: a.title.trim(), kind: date ? 'impegno' : (a.kind === 'impegno' ? 'impegno' : 'promemoria'), date,
+      addItem({ title, kind: date ? 'impegno' : (a.kind === 'impegno' ? 'impegno' : 'promemoria'), date,
                 time: date ? time : null, notes: a.notes?.trim() || null, important: !!a.important });
       if (date) lastDate = date;
       changed++;
@@ -528,7 +545,7 @@ function applyActions(actions, userText = '') {
     else if (a.op === 'undone') setDone(it, false);
     else if (a.op === 'delete') removeItem(it);
     else if (a.op === 'update') {
-      if (a.title?.trim()) it.title = a.title.trim();
+      if (cleanTitle(a.title)) it.title = cleanTitle(a.title);
       if (a.kind === 'impegno' || a.kind === 'promemoria') it.kind = a.kind;
       if (a.clearDate) { it.date = null; it.time = null; }
       if (!validDate(a.date) && italianDate(a.date)) a.date = italianDate(a.date);
