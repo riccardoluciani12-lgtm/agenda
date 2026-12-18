@@ -1,0 +1,124 @@
+<!DOCTYPE html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Agenda</title>
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Agenda">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="theme-color" content="#f2f2f7" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#000000" media="(prefers-color-scheme: dark)">
+<link rel="apple-touch-icon" href="icon-180.png">
+<link rel="icon" href="icon-512.png">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<main id="main">
+  <header class="top">
+    <div>
+      <h1 id="today"></h1>
+      <p id="summary" class="muted"></p>
+    </div>
+    <button id="btnSettings" class="icon-btn" aria-label="Impostazioni">
+      <span id="syncDot" class="sync-dot" title="Sincronizzazione"></span>⚙︎
+    </button>
+  </header>
+  <div id="list"></div>
+  <div class="spacer"></div>
+</main>
+
+<nav class="bottom">
+  <button id="btnAdd" class="round" aria-label="Aggiungi a mano">＋</button>
+  <button id="btnTalk" class="talk"><span class="mic">🎙</span> Parla</button>
+</nav>
+
+<!-- Inserimento / modifica -->
+<dialog id="editor">
+  <form id="editForm" method="dialog">
+    <header class="sheet-head">
+      <button type="button" class="link" data-close>Annulla</button>
+      <strong id="editTitle">Nuovo</strong>
+      <button type="submit" class="link bold" value="save">Salva</button>
+    </header>
+    <label class="field"><textarea id="fTitle" rows="2" placeholder="Cosa devi fare o ricordare?" required></textarea></label>
+    <div class="seg">
+      <label><input type="radio" name="kind" value="impegno"><span>📅 Impegno</span></label>
+      <label><input type="radio" name="kind" value="promemoria" checked><span>💡 Da ricordare</span></label>
+    </div>
+    <div class="row2">
+      <label class="field"><span>Giorno</span><input type="date" id="fDate"></label>
+      <label class="field"><span>Ora</span><input type="time" id="fTime"></label>
+    </div>
+    <label class="check"><input type="checkbox" id="fImportant"> Importante</label>
+    <label class="field"><span>Note</span><textarea id="fNotes" rows="2" placeholder="Facoltative"></textarea></label>
+    <button type="button" id="btnDelete" class="danger">Elimina</button>
+  </form>
+</dialog>
+
+<!-- Assistente vocale -->
+<dialog id="assistant" class="full">
+  <header class="sheet-head">
+    <strong>Assistente</strong>
+    <button type="button" id="btnCloseAssistant" class="icon-btn" aria-label="Chiudi">✕</button>
+  </header>
+  <div id="chat" class="chat">
+    <div id="hints" class="hints">
+      <h2>Dimmi cosa fare</h2>
+      <p>“Domani alle 10 ho il dentista”</p>
+      <p>“Ricordami di comprare il latte”</p>
+      <p>“Ho fatto la spesa”</p>
+      <p>“Sposta il dentista a giovedì alle 15”</p>
+      <p>“Cosa ho in programma oggi?”</p>
+      <p class="small">Di' “è tutto” per chiudere.</p>
+    </div>
+  </div>
+  <p id="live" class="live"></p>
+  <p id="status" class="status">Tocca per parlare</p>
+  <div class="mic-wrap"><button id="btnMic" class="mic-btn" aria-label="Parla">🎙</button></div>
+  <form id="typeForm" class="type-form">
+    <input id="typeInput" type="text" placeholder="Oppure scrivi…" autocomplete="off" enterkeyhint="send">
+    <button type="submit" class="send" aria-label="Invia">↑</button>
+  </form>
+</dialog>
+
+<!-- Impostazioni -->
+<dialog id="settings">
+  <form id="settingsForm" method="dialog">
+    <header class="sheet-head">
+      <span></span><strong>Impostazioni</strong>
+      <button type="submit" class="link bold">Fine</button>
+    </header>
+
+    <h3>Intelligenza artificiale (Gemini, piano gratuito)</h3>
+    <label class="field"><span>Chiave API Gemini</span>
+      <input id="sGeminiKey" type="password" autocomplete="off" placeholder="AIza…"></label>
+    <label class="field"><span>Modello</span>
+      <select id="sModel"></select></label>
+    <p class="small muted">La chiave si crea gratis su aistudio.google.com → “Get API key”. Resta solo su questo telefono.
+      Con il piano gratuito Google può usare le richieste per migliorare i suoi servizi: non dettare dati sensibili.</p>
+
+    <h3>Sincronizzazione con il widget (GitHub Gist)</h3>
+    <label class="field"><span>Token GitHub (permesso “Gists”)</span>
+      <input id="sGhToken" type="password" autocomplete="off" placeholder="github_pat_…"></label>
+    <label class="field"><span>ID del Gist</span>
+      <input id="sGistId" type="text" autocomplete="off" placeholder="Si crea da solo se lasci vuoto"></label>
+    <p id="gistInfo" class="small muted"></p>
+
+    <h3>Voce</h3>
+    <label class="check"><input type="checkbox" id="sSpeak"> Leggi le risposte ad alta voce</label>
+    <label class="check"><input type="checkbox" id="sContinuous"> Conversazione continua</label>
+
+    <h3>Dati</h3>
+    <button type="button" id="btnExport" class="plain">Esporta copia (JSON)</button>
+  </form>
+</dialog>
+
+<div id="toast" class="toast" role="status"></div>
+
+<script src="app.js"></script>
+</body>
+</html>
