@@ -436,14 +436,88 @@ function validTime(s) {
 // Se il modello mette l'ora dentro "date" (es. 2026-12-21T11:30) e lascia "time" vuoto, la recupera.
 const timeFrom = (a) => validTime(a.time) || (typeof a.date === 'string' && /T\d/.test(a.date) ? validTime(a.date.split('T')[1]) : null);
 
-function applyActions(actions) {
+// ── Rete di sicurezza: legge giorno e ora direttamente dalla frase detta.
+// Serve quando il modello capisce la data (e magari la ripete a voce) ma la lascia vuota o mette oggi.
+const MESI = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto',
+              'settembre', 'ottobre', 'novembre', 'dicembre'];
+const GIORNI = ['domenica', 'luned', 'marted', 'mercoled', 'gioved', 'venerd', 'sabato'];
+const norm = (s) => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+
+function italianDate(text) {
+  const t = norm(text);
+  if (!t) return null;
+  const today = new Date(); today.setHours(0, 0, 0, 0);
+  // "21 dicembre", "il 3 marzo 2027"
+  let m = t.match(new RegExp(`\\b(\\d{1,2})\\s*(?:di\\s+)?(${MESI.join('|')})(?:\\s+(\\d{4}))?`));
+  if (m) {
+    const mon = MESI.indexOf(m[2]);
+    let d = new Date(m[3] ? +m[3] : today.getFullYear(), mon, +m[1]);
+    if (!m[3] && d < today) d = new Date(today.getFullYear() + 1, mon, +m[1]);
+    if (d.getMonth() === mon) return ymd(d);
+  }
+  // "21/12", "21/12/2026"
+  m = t.match(/\b(\d{1,2})\/(\d{1,2})(?:\/(\d{4}))?\b/);
+  if (m && +m[2] >= 1 && +m[2] <= 12) {
+    let d = new Date(m[3] ? +m[3] : today.getFullYear(), +m[2] - 1, +m[1]);
+    if (!m[3] && d < today) d.setFullYear(d.getFullYear() + 1);
+    return ymd(d);
+  }
+  if (/\bdopodomani\b/.test(t)) return ymd(addDays(today, 2));
+  if (/\bdomani\b/.test(t)) return ymd(addDays(today, 1));
+  // "lunedì", "venerdì prossimo": il primo giorno con quel nome dopo oggi
+  for (let i = 0; i < 7; i++) {
+    if (new RegExp(`\\b${GIORNI[i]}`).test(t)) {
+      const diff = ((i - today.getDay()) + 7) % 7 || 7;
+      return ymd(addDays(today, diff));
+    }
+  }
+  m = t.match(/\btra\s+(\d+|un|una|due|tre|quattro)\s+(giorn|settiman)/);
+  if (m) {
+    const n = { un: 1, una: 1, due: 2, tre: 3, quattro: 4 }[m[1]] || +m[1];
+    return ymd(addDays(today, m[2] === 'giorn' ? n : n * 7));
+  }
+  if (/\b(oggi|stasera|stamattina|stanotte)\b/.test(t)) return ymd(today);
+  return null;
+}
+
+function italianTime(text) {
+  const t = norm(text);
+  if (!t) return null;
+  const pm = (h) => (h < 12 && /\b(pomeriggio|sera|stasera)\b/.test(t) ? h + 12 : h);
+  if (/\bmezzogiorno\b/.test(t)) return '12:00';
+  if (/\bmezzanotte\b/.test(t)) return '00:00';
+  let m = t.match(/\b(\d{1,2})[:.](\d{2})\b/);
+  if (m && +m[1] < 24 && +m[2] < 60) return `${pad(pm(+m[1]))}:${m[2]}`;
+  m = t.match(/\b(\d{1,2})\s+e\s+(mezza|mezzo|un quarto|quarto|tre quarti|(\d{1,2}))\b/);
+  if (m && +m[1] < 24) {
+    const min = { mezza: 30, mezzo: 30, 'un quarto': 15, quarto: 15, 'tre quarti': 45 }[m[2]] ?? +m[2];
+    if (min < 60) return `${pad(pm(+m[1]))}:${pad(min)}`;
+  }
+  m = t.match(/\b(?:alle|ore|verso le|per le|dalle)\s+(\d{1,2})\b/);
+  if (m && +m[1] < 24) return `${pad(pm(+m[1]))}:00`;
+  if (/\bstasera\b/.test(t)) return '20:00';
+  return null;
+}
+
+function applyActions(actions, userText = '') {
   let changed = 0, lastDate = null;
+  const adds = (actions || []).filter((a) => a.op === 'add');
+  const saidDate = italianDate(userText);
+  const saidTime = italianTime(userText);
+  const saidToday = /\b(oggi|stasera|stamattina|stanotte)\b/.test(norm(userText));
   for (const a of actions || []) {
     if (a.op === 'add') {
       if (!a.title?.trim()) continue;
-      const date = validDate(a.date);
-      addItem({ title: a.title.trim(), kind: a.kind === 'impegno' ? 'impegno' : 'promemoria', date,
-                time: date ? timeFrom(a) : null, notes: a.notes?.trim() || null, important: !!a.important });
+      let date = validDate(a.date) || italianDate(a.date);
+      let time = date ? (timeFrom(a) || italianTime(a.date)) : null;
+      // Un solo elemento aggiunto e nella frase c'è un giorno: se il modello l'ha perso o ha messo oggi, vale la frase.
+      if (adds.length === 1 && saidDate && (!date || (date === todayStr() && !saidToday))) {
+        date = saidDate;
+        time = time || saidTime;
+      }
+      if (adds.length === 1 && date && !time && saidTime) time = saidTime;
+      addItem({ title: a.title.trim(), kind: date ? 'impegno' : (a.kind === 'impegno' ? 'impegno' : 'promemoria'), date,
+                time: date ? time : null, notes: a.notes?.trim() || null, important: !!a.important });
       if (date) lastDate = date;
       changed++;
       continue;
@@ -457,7 +531,8 @@ function applyActions(actions) {
       if (a.title?.trim()) it.title = a.title.trim();
       if (a.kind === 'impegno' || a.kind === 'promemoria') it.kind = a.kind;
       if (a.clearDate) { it.date = null; it.time = null; }
-      if (validDate(a.date)) { it.date = a.date; it.time = ('time' in a || /T\d/.test(a.date)) ? timeFrom(a) : it.time; lastDate = a.date; }
+      if (!validDate(a.date) && italianDate(a.date)) a.date = italianDate(a.date);
+      if (validDate(a.date)) { a.date = validDate(a.date); it.date = a.date; it.time = ('time' in a || /T\d/.test(a.date)) ? timeFrom(a) : it.time; lastDate = a.date; }
       else if ('time' in a && it.date) it.time = validTime(a.time);
       if ('notes' in a) it.notes = a.notes?.trim() || null;
       if (typeof a.important === 'boolean') it.important = a.important;
@@ -495,7 +570,7 @@ async function askAI(userText) {
   let out;
   try { out = JSON.parse(text); } catch { out = { reply: text || 'Non ho capito, puoi ripetere?', actions: [] }; }
   aiHistory.push(turn, { role: 'model', parts: [{ text }] });
-  applyActions(out.actions);
+  applyActions(out.actions, userText);
   return (out.reply || 'Fatto.').trim();
 }
 
@@ -782,4 +857,4 @@ document.addEventListener('visibilitychange', () => {
 setInterval(() => { if (!$('#editor').open) render(); }, 60_000);
 // Apertura diretta dell'assistente: .../#parla (usato dal widget).
 if (location.hash === '#parla') { history.replaceState(null, '', location.pathname); setTimeout(openAssistant, 300); }
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' });

@@ -1,5 +1,5 @@
 // Fa aprire l'app anche senza connessione. Cambia VERSION quando aggiorni i file.
-const VERSION = 'agenda-v3';
+const VERSION = 'agenda-v4';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
@@ -17,7 +17,8 @@ self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
   e.respondWith(
-    fetch(e.request)
+    // no-cache: chiede sempre a GitHub se il file è cambiato, invece di usare la copia del browser.
+    fetch(e.request.url, { cache: 'no-cache' })
       .then((res) => { const copy = res.clone(); caches.open(VERSION).then((c) => c.put(e.request, copy)); return res; })
       .catch(() => caches.match(e.request, { ignoreSearch: true }))
   );
