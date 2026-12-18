@@ -235,7 +235,7 @@ let toastTimer;
 function toast(msg) {
   const el = $('#toast');
   el.textContent = msg; el.classList.add('show');
-  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), 2200);
+  clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.remove('show'), Math.max(2200, msg.length * 75));
 }
 
 // ── Editor manuale
@@ -276,6 +276,13 @@ $('#btnDelete').onclick = () => {
 
 // ───────────────────────── Sincronizzazione (GitHub Gist) ─────────────────────────
 const GIST_FILE = 'agenda.json';
+// Spiega in parole semplici perché GitHub ha rifiutato.
+function ghError(status) {
+  if (status === 401) return 'Token GitHub non valido o scaduto: creane uno nuovo e incollalo in ⚙︎.';
+  if (status === 403 || status === 404) return 'Il token GitHub non ha il permesso "Gists: Read and write" (o l\'ID del Gist è sbagliato).';
+  if (status === 422) return 'GitHub ha rifiutato i dati: riprova tra poco.';
+  return `GitHub ha risposto con errore ${status}.`;
+}
 const ghHeaders = () => ({ Accept: 'application/vnd.github+json', Authorization: `Bearer ${settings.ghToken}` });
 const setSync = (cls) => { $('#syncDot').className = `sync-dot ${cls || ''}`; };
 let pushTimer = null;
@@ -296,7 +303,7 @@ async function push() {
         method: 'POST', headers: ghHeaders(),
         body: JSON.stringify({ description: 'Agenda – dati per il widget', public: false, files: { [GIST_FILE]: { content } } }),
       });
-      if (!r.ok) throw new Error(`GitHub ${r.status}`);
+      if (!r.ok) throw new Error(ghError(r.status));
       settings.gistId = (await r.json()).id;
       store.set('settings', settings);
       toast('Sincronizzazione attivata');
@@ -304,11 +311,12 @@ async function push() {
       const r = await fetch(`https://api.github.com/gists/${settings.gistId}`, {
         method: 'PATCH', headers: ghHeaders(), body: JSON.stringify({ files: { [GIST_FILE]: { content } } }),
       });
-      if (!r.ok) throw new Error(`GitHub ${r.status}`);
+      if (!r.ok) throw new Error(ghError(r.status));
     }
     setSync('ok');
   } catch (err) {
     console.warn('push', err); setSync('err');
+    toast(err.message.startsWith('Failed to fetch') ? 'Sincronizzazione: niente connessione.' : err.message);
   }
 }
 
@@ -318,7 +326,7 @@ async function pull() {
   try {
     setSync('busy');
     const r = await fetch(`https://api.github.com/gists/${settings.gistId}`, { headers: ghHeaders(), cache: 'no-store' });
-    if (!r.ok) throw new Error(`GitHub ${r.status}`);
+    if (!r.ok) throw new Error(ghError(r.status));
     const file = (await r.json()).files?.[GIST_FILE];
     if (file?.content) {
       const remote = JSON.parse(file.content);
@@ -328,6 +336,7 @@ async function pull() {
     setSync('ok');
   } catch (err) {
     console.warn('pull', err); setSync('err');
+    toast(err.message.startsWith('Failed to fetch') ? 'Sincronizzazione: niente connessione.' : err.message);
   }
 }
 
