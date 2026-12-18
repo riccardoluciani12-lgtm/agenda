@@ -352,7 +352,8 @@ Regole:
   volta che arriva (a dicembre, "il 14 gennaio" è dell'anno prossimo). Mai una data già passata, salvo richiesta esplicita.
 - Se l'utente nomina un giorno o una data, "date" NON deve mai essere null né la data di oggi (a meno che dica "oggi").
   "date" nel formato YYYY-MM-DD, "time" nel formato HH:MM (24 ore) oppure null.
-- Titoli brevi e naturali ("Dentista", "Comprare il latte"); i dettagli nelle note.
+- Il titolo usa SOLO le parole dell'utente, senza aggiungere niente: "aggiornamento curriculum lunedì" → "Aggiornamento curriculum".
+  Massimo 5 parole. Non inventare dettagli, scopi o note: "notes" è null se l'utente non detta una nota esplicita.
 - Puoi fare più azioni insieme.
 - Se ti chiede cosa ha in programma (oggi, domani, questa settimana, un giorno preciso), rispondi elencando a voce
   gli impegni di quei giorni, in ordine di orario.
@@ -507,6 +508,11 @@ function applyActions(actions, userText = '') {
         if (w.date && w.date !== date) { date = w.date; time = w.time || time; }
         else if (w.time && date && !time) time = w.time;
         if (w.date) a.kind = 'impegno';
+        // Niente libertà: se l'AI ha inventato il titolo, usa le tue parole e scarta le sue note.
+        if (titleInvented(a.title, userText)) {
+          const mine = titleFrom(userText);
+          if (mine) { a.title = mine; a.notes = null; }
+        }
       }
       addItem({ title: a.title.trim(), kind: a.kind === 'impegno' ? 'impegno' : 'promemoria', date,
                 time: date ? time : null, notes: a.notes?.trim() || null, important: !!a.important });
@@ -554,6 +560,13 @@ const looksLikeThinking = (r) => !r || r.length > 300 ||
 function fallbackAdd(userText) {
   const w = parseWhen(userText);
   if (!w.date || /\?|\b(cosa|che cosa|quando|quali|ho in programma)\b/i.test(userText)) return null;
+  const title = titleFrom(userText);
+  if (!title) return null;
+  return [{ op: 'add', title, kind: 'impegno', date: w.date, time: w.time }];
+}
+
+/** Titolo preso dalle tue parole: toglie solo "aggiungimi", giorno e ora. */
+function titleFrom(userText) {
   // Confini di parola che funzionano anche con le lettere accentate (lunedì, martedì…).
   const W = (x) => new RegExp(`(?<![\\p{L}\\d])(?:${x})(?![\\p{L}\\d])`, 'giu');
   let title = ' ' + userText + ' ';
@@ -568,9 +581,17 @@ function fallbackAdd(userText) {
     .replace(/[\s,.:;]+/g, ' ').trim()
     .replace(W(`il|lo|la|per|di|del|a|e`) , (m, off, str) => (off === 0 || off + m.length >= str.length ? '' : m))
     .replace(/\s+/g, ' ').trim();
-  if (!title) return null;
-  title = title[0].toUpperCase() + title.slice(1);
-  return [{ op: 'add', title, kind: 'impegno', date: w.date, time: w.time }];
+  if (!title) return '';
+  return title[0].toUpperCase() + title.slice(1);
+}
+
+/** true se il titolo dell'AI aggiunge parole che non hai detto, o è troppo lungo. */
+function titleInvented(aiTitle, userText) {
+  const words = (x) => String(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').match(/[a-z0-9]+/g) || [];
+  const said = new Set(words(userText));
+  const extra = words(aiTitle).filter((w) => w.length > 3 && !said.has(w) && !said.has(w.slice(0, -1)) &&
+    ![...said].some((s) => s.length > 3 && (s.startsWith(w.slice(0, 5)) || w.startsWith(s.slice(0, 5)))));
+  return words(aiTitle).length > 6 || extra.length > 1;
 }
 
 async function askAI(userText) {
