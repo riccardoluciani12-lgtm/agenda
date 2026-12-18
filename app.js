@@ -346,7 +346,11 @@ Usa solo id presenti nel contesto. Se la richiesta è solo una domanda, "actions
 Regole:
 - Agisci subito se la richiesta è chiara; se manca qualcosa di essenziale fai una sola domanda breve.
 - "impegno" = ha un giorno (appuntamenti, scadenze). "promemoria" = cosa da ricordare, anche senza data.
-- Risolvi le date relative ("domani", "venerdì", "tra due settimane"; "stasera" = 20:00 se non specificato).
+- Risolvi le date relative ("domani", "venerdì", "tra due settimane"; "stasera" = 20:00 se non specificato)
+  usando il calendario nel <contesto>: copia da lì la data del giorno nominato.
+- Per date più lontane ("il 14 del mese prossimo", "il 3 marzo") parti da oggi; una data senza anno è la prossima
+  volta che arriva (a dicembre, "il 14 gennaio" è dell'anno prossimo). Mai una data già passata, salvo richiesta esplicita.
+- Se l'utente nomina un giorno o una data, "date" NON deve mai essere null né la data di oggi (a meno che dica "oggi").
   "date" nel formato YYYY-MM-DD, "time" nel formato HH:MM (24 ore) oppure null.
 - Titoli brevi e naturali ("Dentista", "Comprare il latte"); i dettagli nelle note.
 - Puoi fare più azioni insieme.
@@ -387,7 +391,15 @@ function contextBlock() {
   const now = new Date();
   const lines = ['<contesto>',
     `Adesso: ${now.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}, ore ${nowHM()} (oggi = ${ymd(now)})`,
-    'Lista attuale (da fare):'];
+    // Calendario già calcolato: il modello non deve fare conti sui giorni della settimana.
+    'Calendario dei prossimi giorni (usa queste date, non calcolarle):'];
+  for (let k = 0; k < 15; k++) {
+    const d = addDays(now, k);
+    const tag = k === 0 ? ' (oggi)' : k === 1 ? ' (domani)' : k === 2 ? ' (dopodomani)' : '';
+    lines.push(`${d.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' })}${tag} = ${ymd(d)}`);
+  }
+  lines.push('"Lunedì", "martedì" ecc. senza altre indicazioni = il primo giorno con quel nome DOPO oggi.',
+    'Lista attuale (da fare):');
   const p = pendingSorted();
   if (!p.length) lines.push('(vuota)');
   for (const i of p) {
@@ -403,8 +415,26 @@ function contextBlock() {
   return lines.join('\n');
 }
 
-const validDate = (s) => (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s) ? s : null);
-const validTime = (s) => (typeof s === 'string' && /^\d{1,2}:\d{2}$/.test(s) ? s.padStart(5, '0') : null);
+// Accetta anche i formati che il modello a volte restituisce (2026-12-21T11:30, 21/12/2026, 21-12-2026),
+// così una data detta a voce non va persa e l'impegno non finisce senza giorno.
+function validDate(s) {
+  if (typeof s !== 'string') return null;
+  s = s.trim();
+  let m = s.match(/^(\d{4})-(\d{1,2})-(\d{1,2})/);
+  if (m) return `${m[1]}-${pad(+m[2])}-${pad(+m[3])}`;
+  m = s.match(/^(\d{1,2})[\/.-](\d{1,2})[\/.-](\d{4})$/);
+  if (m) return `${m[3]}-${pad(+m[2])}-${pad(+m[1])}`;
+  return null;
+}
+// Accetta "11:30", "11.30", "11:30:00", "T11:30".
+function validTime(s) {
+  if (typeof s !== 'string') return null;
+  const m = s.match(/(\d{1,2})[:.](\d{2})/);
+  if (!m || +m[1] > 23 || +m[2] > 59) return null;
+  return `${pad(+m[1])}:${m[2]}`;
+}
+// Se il modello mette l'ora dentro "date" (es. 2026-12-21T11:30) e lascia "time" vuoto, la recupera.
+const timeFrom = (a) => validTime(a.time) || (typeof a.date === 'string' && /T\d/.test(a.date) ? validTime(a.date.split('T')[1]) : null);
 
 function applyActions(actions) {
   let changed = 0, lastDate = null;
@@ -413,7 +443,7 @@ function applyActions(actions) {
       if (!a.title?.trim()) continue;
       const date = validDate(a.date);
       addItem({ title: a.title.trim(), kind: a.kind === 'impegno' ? 'impegno' : 'promemoria', date,
-                time: date ? validTime(a.time) : null, notes: a.notes?.trim() || null, important: !!a.important });
+                time: date ? timeFrom(a) : null, notes: a.notes?.trim() || null, important: !!a.important });
       if (date) lastDate = date;
       changed++;
       continue;
@@ -427,7 +457,7 @@ function applyActions(actions) {
       if (a.title?.trim()) it.title = a.title.trim();
       if (a.kind === 'impegno' || a.kind === 'promemoria') it.kind = a.kind;
       if (a.clearDate) { it.date = null; it.time = null; }
-      if (validDate(a.date)) { it.date = a.date; it.time = 'time' in a ? validTime(a.time) : it.time; lastDate = a.date; }
+      if (validDate(a.date)) { it.date = a.date; it.time = ('time' in a || /T\d/.test(a.date)) ? timeFrom(a) : it.time; lastDate = a.date; }
       else if ('time' in a && it.date) it.time = validTime(a.time);
       if ('notes' in a) it.notes = a.notes?.trim() || null;
       if (typeof a.important === 'boolean') it.important = a.important;
