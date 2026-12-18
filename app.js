@@ -436,14 +436,71 @@ function validTime(s) {
 // Se il modello mette l'ora dentro "date" (es. 2026-12-21T11:30) e lascia "time" vuoto, la recupera.
 const timeFrom = (a) => validTime(a.time) || (typeof a.date === 'string' && /T\d/.test(a.date) ? validTime(a.date.split('T')[1]) : null);
 
-function applyActions(actions) {
+// ───── Lettura diretta di giorno e ora dalla frase (rete di sicurezza se l'AI sbaglia la data) ─────
+const WEEKDAYS = ['domenica', 'lunedi', 'martedi', 'mercoledi', 'giovedi', 'venerdi', 'sabato'];
+const MONTHS = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+function parseWhen(text) {
+  const t = ' ' + String(text || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') + ' ';
+  const now = new Date(); now.setHours(0, 0, 0, 0);
+  let date = null, m;
+  if (/\bdopodomani\b/.test(t)) date = addDays(now, 2);
+  else if (/\bdomani\b/.test(t)) date = addDays(now, 1);
+  else if (/\b(oggi|stasera|stamattina|stanotte)\b/.test(t)) date = now;
+  if (!date) {
+    m = t.match(/\b(\d{1,2})\s*(?:di\s+)?(gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre)\b/);
+    if (m) {
+      date = new Date(now.getFullYear(), MONTHS.indexOf(m[2]), +m[1]);
+      if (date < now) date.setFullYear(date.getFullYear() + 1);
+    }
+  }
+  if (!date && (m = t.match(/\b(?:il|lo|l')\s*(\d{1,2})\b(?!\s*[:.]\d)(?!\s*(?:e|ore))/))) {
+    const day = +m[1];
+    if (day >= 1 && day <= 31) {
+      const nextMonth = /\bmese prossimo\b|\bprossimo mese\b/.test(t);
+      date = new Date(now.getFullYear(), now.getMonth() + (nextMonth ? 1 : 0), day);
+      if (!nextMonth && date < now) date = new Date(now.getFullYear(), now.getMonth() + 1, day);
+    }
+  }
+  if (!date) {
+    for (let w = 0; w < 7; w++) {
+      if (new RegExp('\\b' + WEEKDAYS[w] + '\\b').test(t)) {
+        let diff = (w - now.getDay() + 7) % 7;
+        if (diff === 0) diff = 7;
+        if (/\b(settimana prossima|prossima settimana)\b/.test(t) && diff < 7) diff += 7;
+        date = addDays(now, diff);
+        break;
+      }
+    }
+  }
+  let time = null;
+  m = t.match(/\b(?:alle|all'|ore|per le|verso le)\s*(\d{1,2})(?:\s*[:.,]\s*(\d{2})|\s+e\s+(mezza|mezzo|un quarto|tre quarti|\d{1,2}))?/);
+  if (m) {
+    let h = +m[1], min = 0;
+    if (m[2]) min = +m[2];
+    else if (m[3]) min = /mezz/.test(m[3]) ? 30 : m[3] === 'un quarto' ? 15 : m[3] === 'tre quarti' ? 45 : +m[3];
+    if (h >= 1 && h < 12 && /\b(pomeriggio|sera|stasera)\b/.test(t)) h += 12;
+    if (h <= 23 && min <= 59) time = `${pad(h)}:${pad(min)}`;
+  }
+  return { date: date ? ymd(date) : null, time };
+}
+
+function applyActions(actions, userText = '') {
   let changed = 0, lastDate = null;
   for (const a of actions || []) {
     if (a.op === 'add') {
       if (!a.title?.trim()) continue;
-      const date = validDate(a.date);
+      let date = validDate(a.date);
+      let time = date ? timeFrom(a) : null;
+      // Se nella frase c'è un giorno chiaro e l'AI ha messo un'altra data (o nessuna), vince la frase.
+      const adds = (actions || []).filter((x) => x.op === 'add').length;
+      if (adds === 1 && userText) {
+        const w = parseWhen(userText);
+        if (w.date && w.date !== date) { date = w.date; time = w.time || time; }
+        else if (w.time && date && !time) time = w.time;
+        if (w.date) a.kind = 'impegno';
+      }
       addItem({ title: a.title.trim(), kind: a.kind === 'impegno' ? 'impegno' : 'promemoria', date,
-                time: date ? timeFrom(a) : null, notes: a.notes?.trim() || null, important: !!a.important });
+                time: date ? time : null, notes: a.notes?.trim() || null, important: !!a.important });
       if (date) lastDate = date;
       changed++;
       continue;
@@ -495,7 +552,7 @@ async function askAI(userText) {
   let out;
   try { out = JSON.parse(text); } catch { out = { reply: text || 'Non ho capito, puoi ripetere?', actions: [] }; }
   aiHistory.push(turn, { role: 'model', parts: [{ text }] });
-  applyActions(out.actions);
+  applyActions(out.actions, userText);
   return (out.reply || 'Fatto.').trim();
 }
 
@@ -796,7 +853,7 @@ async function handleSay(text) {
     await pull();                       // prima i dati aggiornati, così non sovrascrivi niente
     const reply = await askAI(text);
     render();
-    showSayCard('Agenda', reply);
+    showSayCard(`Hai detto: “${text}”`, reply);
     if (settings.speak && TTS) { try { speakRaw(reply); } catch {} }
   } catch (err) {
     showSayCard('Non ci sono riuscito', err.message || String(err), true);

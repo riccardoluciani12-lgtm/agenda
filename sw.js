@@ -1,5 +1,5 @@
 // Fa aprire l'app anche senza connessione. Cambia VERSION quando aggiorni i file.
-const VERSION = 'agenda-v4';
+const VERSION = 'agenda-v5';
 const FILES = ['./', 'index.html', 'style.css', 'app.js', 'manifest.webmanifest', 'icon-180.png', 'icon-512.png'];
 
 self.addEventListener('install', (e) => {
