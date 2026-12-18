@@ -481,11 +481,20 @@ function parseWhen(text) {
     if (h >= 1 && h < 12 && /\b(pomeriggio|sera|stasera)\b/.test(t)) h += 12;
     if (h <= 23 && min <= 59) time = `${pad(h)}:${pad(min)}`;
   }
+  if (!time && (m = t.match(/\b(\d{1,2})[:.](\d{2})\b/)) && +m[1] <= 23 && +m[2] <= 59) time = `${pad(+m[1])}:${m[2]}`;
   return { date: date ? ymd(date) : null, time };
+}
+
+// Frase di conferma scritta dall'app (non dall'AI): niente ragionamenti strani nel riquadro.
+function whenWords(date, time) {
+  if (!date) return '';
+  const day = (relDay(date) || dayName(date, { weekday: 'long', day: 'numeric', month: 'long' })).toLowerCase();
+  return ` ${day}${time ? ' alle ' + time : ''}`;
 }
 
 function applyActions(actions, userText = '') {
   let changed = 0, lastDate = null;
+  const done = [];
   for (const a of actions || []) {
     if (a.op === 'add') {
       if (!a.title?.trim()) continue;
@@ -501,15 +510,16 @@ function applyActions(actions, userText = '') {
       }
       addItem({ title: a.title.trim(), kind: a.kind === 'impegno' ? 'impegno' : 'promemoria', date,
                 time: date ? time : null, notes: a.notes?.trim() || null, important: !!a.important });
+      done.push(`Segnato: ${a.title.trim()}${whenWords(date, date ? time : null)}.`);
       if (date) lastDate = date;
       changed++;
       continue;
     }
     const it = findItem(a.id);
     if (!it) continue;
-    if (a.op === 'done') setDone(it, true);
-    else if (a.op === 'undone') setDone(it, false);
-    else if (a.op === 'delete') removeItem(it);
+    if (a.op === 'done') { setDone(it, true); done.push(`Fatto: ${it.title}.`); }
+    else if (a.op === 'undone') { setDone(it, false); done.push(`Riaperto: ${it.title}.`); }
+    else if (a.op === 'delete') { removeItem(it); done.push(`Cancellato: ${it.title}.`); }
     else if (a.op === 'update') {
       if (a.title?.trim()) it.title = a.title.trim();
       if (a.kind === 'impegno' || a.kind === 'promemoria') it.kind = a.kind;
@@ -518,12 +528,49 @@ function applyActions(actions, userText = '') {
       else if ('time' in a && it.date) it.time = validTime(a.time);
       if ('notes' in a) it.notes = a.notes?.trim() || null;
       if (typeof a.important === 'boolean') it.important = a.important;
+      done.push(`Aggiornato: ${it.title}${whenWords(it.date, it.time)}.`);
     }
     changed++;
   }
   // Dopo la conversazione mostra il giorno dell'ultimo impegno aggiunto o spostato.
   if (lastDate) { sel = lastDate; view = 'day'; }
   if (changed) commit();
+  return done;
+}
+
+// Estrae l'oggetto JSON anche se il modello ci mette del testo intorno.
+function extractJSON(text) {
+  try { return JSON.parse(text); } catch {}
+  const start = text.indexOf('{"reply"') >= 0 ? text.indexOf('{"reply"') : text.indexOf('{');
+  const end = text.lastIndexOf('}');
+  if (start >= 0 && end > start) { try { return JSON.parse(text.slice(start, end + 1)); } catch {} }
+  return null;
+}
+// Una risposta che sembra un ragionamento interno del modello, non una frase per te.
+const looksLikeThinking = (r) => !r || r.length > 300 ||
+  /\b(wait|let's|let me|the user|contesto|context|calendario fornito|json|actions?)\b/i.test(r);
+
+// Se l'AI non ha dato azioni utilizzabili ma la frase contiene un giorno, segna l'impegno lo stesso.
+function fallbackAdd(userText) {
+  const w = parseWhen(userText);
+  if (!w.date || /\?|\b(cosa|che cosa|quando|quali|ho in programma)\b/i.test(userText)) return null;
+  // Confini di parola che funzionano anche con le lettere accentate (lunedì, martedì…).
+  const W = (x) => new RegExp(`(?<![\\p{L}\\d])(?:${x})(?![\\p{L}\\d])`, 'giu');
+  let title = ' ' + userText + ' ';
+  title = title
+    .replace(W(`(?:alle|all'|ore|per le|verso le)\\s*\\d{1,2}(?:\\s*[:.,]\\s*\\d{2}|\\s+e\\s+(?:mezza|mezzo|un quarto|tre quarti|\\d{1,2}))?`), ' ')
+    .replace(W(`\\d{1,2}[:.]\\d{2}`), ' ')
+    .replace(W(`(?:il|lo|l'|per il|del)?\\s*\\d{1,2}(?:\\s*(?:di\\s+)?(?:gennaio|febbraio|marzo|aprile|maggio|giugno|luglio|agosto|settembre|ottobre|novembre|dicembre))?`), ' ')
+    .replace(W(`(?:del|il)?\\s*(?:mese|settimana)\\s+prossim[oa]|prossim[oa]\\s+(?:mese|settimana)`), ' ')
+    .replace(W(`oggi|domani|dopodomani|stasera|stamattina|luned[iì]|marted[iì]|mercoled[iì]|gioved[iì]|venerd[iì]|sabato|domenica|prossim[oa]`), ' ')
+    .replace(W(`aggiungimi|aggiungi|segnami|segna|mettimi|metti|ricordami di|ricordami|inserisci|scrivimi|scrivi`), ' ')
+    .replace(W(`del pomeriggio|di pomeriggio|di sera|di mattina|la mattina|il pomeriggio`), ' ')
+    .replace(/[\s,.:;]+/g, ' ').trim()
+    .replace(W(`il|lo|la|per|di|del|a|e`) , (m, off, str) => (off === 0 || off + m.length >= str.length ? '' : m))
+    .replace(/\s+/g, ' ').trim();
+  if (!title) return null;
+  title = title[0].toUpperCase() + title.slice(1);
+  return [{ op: 'add', title, kind: 'impegno', date: w.date, time: w.time }];
 }
 
 async function askAI(userText) {
@@ -549,11 +596,16 @@ async function askAI(userText) {
     throw new Error(`Gemini: ${msg}`);
   }
   const text = (json.candidates?.[0]?.content?.parts || []).filter((p) => !p.thought).map((p) => p.text || '').join('');
-  let out;
-  try { out = JSON.parse(text); } catch { out = { reply: text || 'Non ho capito, puoi ripetere?', actions: [] }; }
-  aiHistory.push(turn, { role: 'model', parts: [{ text }] });
-  applyActions(out.actions, userText);
-  return (out.reply || 'Fatto.').trim();
+  let out = extractJSON(text);
+  const garbled = !out || (!(out.actions || []).length && looksLikeThinking(out.reply));
+  if (!out) out = { reply: '', actions: [] };
+  if (garbled) out.actions = fallbackAdd(userText) || [];
+  aiHistory.push(turn, { role: 'model', parts: [{ text: JSON.stringify(out) }] });
+  const done = applyActions(out.actions, userText);
+  // Con delle modifiche la conferma la scrive l'app; per le domande usa la risposta dell'AI, se è pulita.
+  if (done.length) return done.join(' ');
+  if (!looksLikeThinking(out.reply)) return out.reply.trim();
+  return 'Non ho capito bene, puoi ripetere?';
 }
 
 // ───────────────────────── Voce: sintesi (l'assistente parla) ─────────────────────────
