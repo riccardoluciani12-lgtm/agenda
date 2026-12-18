@@ -12,7 +12,7 @@ const store = {
 
 const DEFAULT_SETTINGS = {
   geminiKey: '', model: 'gemini-flash-lite-latest',
-  ghToken: '', gistId: '', speak: true, continuous: true,
+  ghToken: '', gistId: '', speak: true, continuous: true, voiceURI: '',
 };
 let settings = { ...DEFAULT_SETTINGS, ...store.get('settings', {}) };
 /* item: { id, title, notes, date:'YYYY-MM-DD'|null, time:'HH:MM'|null, kind:'impegno'|'promemoria',
@@ -26,24 +26,39 @@ const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); r
 const parseYmd = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d); };
 const todayStr = () => ymd(new Date());
 const nowHM = () => { const d = new Date(); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+/** Lunedì della settimana che contiene la data. */
+const weekStart = (s) => { const d = parseYmd(s); return addDays(d, -((d.getDay() + 6) % 7)); };
 
 function isOverdue(it) {
   if (it.done || !it.date) return false;
   const t = todayStr();
   return it.date < t || (it.date === t && it.time && it.time < nowHM());
 }
-function whenLabel(it) {
-  if (!it.date) return '';
+function dayName(s, opts = { weekday: 'long', day: 'numeric', month: 'long' }) {
+  return parseYmd(s).toLocaleDateString('it-IT', opts);
+}
+/** "Oggi", "Domani", "Ieri" oppure null. */
+function relDay(s) {
   const t = new Date();
-  let day;
-  if (it.date === ymd(t)) day = 'Oggi';
-  else if (it.date === ymd(addDays(t, 1))) day = 'Domani';
-  else if (it.date === ymd(addDays(t, -1))) day = 'Ieri';
-  else day = parseYmd(it.date).toLocaleDateString('it-IT', { weekday: 'short', day: 'numeric', month: 'short' });
+  if (s === ymd(t)) return 'Oggi';
+  if (s === ymd(addDays(t, 1))) return 'Domani';
+  if (s === ymd(addDays(t, -1))) return 'Ieri';
+  return null;
+}
+function whenLabel(it, showDay = true) {
+  if (!it.date) return '';
+  if (!showDay) return it.time ? it.time : 'Tutto il giorno';
+  const day = relDay(it.date) || dayName(it.date, { weekday: 'short', day: 'numeric', month: 'short' });
   return it.time ? `${day} alle ${it.time}` : day;
 }
-const sortKey = (it) => `${it.date || '9999-99-99'} ${it.time || '99:99'} ${it.important ? 0 : 1} ${it.createdAt}`;
-const pendingSorted = () => data.items.filter((i) => !i.done).sort((a, b) => sortKey(a).localeCompare(sortKey(b)));
+const sortKey = (it) => `${it.date || '9999-99-99'} ${it.time || '00:00'} ${it.important ? 0 : 1} ${it.createdAt}`;
+const byTime = (a, b) => sortKey(a).localeCompare(sortKey(b));
+const pendingSorted = () => data.items.filter((i) => !i.done).sort(byTime);
+const itemsOn = (s) => data.items.filter((i) => i.date === s)
+  .sort((a, b) => (a.done - b.done) || byTime(a, b));
+const undated = () => data.items.filter((i) => !i.done && !i.date)
+  .sort((a, b) => (b.important - a.important) || (a.createdAt - b.createdAt));
 
 // ───────────────────────── Dati ─────────────────────────
 const newId = () => Math.random().toString(36).slice(2, 8);
@@ -65,57 +80,110 @@ const findItem = (id) => data.items.find((i) => i.id === String(id || '').trim()
 function setDone(it, done) { it.done = done; it.doneAt = done ? Date.now() : null; }
 function removeItem(it) { data.items = data.items.filter((i) => i !== it); }
 function purgeOld() {
-  const limit = Date.now() - 30 * 864e5;
+  const limit = Date.now() - 60 * 864e5;
   const before = data.items.length;
   data.items = data.items.filter((i) => !(i.done && (i.doneAt || 0) < limit));
   if (data.items.length !== before) commit();
 }
 
 // ───────────────────────── Interfaccia ─────────────────────────
-let showDone = false;
+let sel = todayStr();        // giorno selezionato
+let view = 'day';            // 'day' | 'week'
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
-function render() {
-  const now = new Date();
-  const t = ymd(now), tm = ymd(addDays(now, 1));
-  const p = pendingSorted();
-  const overdue = p.filter(isOverdue);
-  const rest = p.filter((i) => !isOverdue(i));
-  const sections = [
-    ['In ritardo', 'var(--red)', overdue],
-    ['Oggi', 'var(--accent)', rest.filter((i) => i.date === t)],
-    ['Domani', 'var(--indigo)', rest.filter((i) => i.date === tm)],
-    ['Prossimamente', 'var(--purple)', rest.filter((i) => i.date && i.date > tm)],
-    ['Da ricordare', 'var(--orange)', rest.filter((i) => !i.date)
-      .sort((a, b) => (b.important - a.important) || (a.createdAt - b.createdAt))],
-  ].filter((s) => s[2].length);
-
-  const d = now.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long' });
-  $('#today').textContent = d.charAt(0).toUpperCase() + d.slice(1);
-  const nToday = rest.filter((i) => i.date === t).length;
-  let sum = nToday === 0 ? 'Niente in programma oggi' : nToday === 1 ? '1 cosa oggi' : `${nToday} cose oggi`;
-  if (overdue.length) sum += ` · ${overdue.length} in ritardo`;
-  $('#summary').textContent = sum;
-
-  let html = '';
-  if (!sections.length) {
-    html = `<div class="empty"><div class="big">✅</div><h2>Tutto in ordine</h2>
-      <p class="muted">Tocca <b>Parla</b> e di' per esempio:<br>“Domani alle 10 ho il dentista”</p></div>`;
-  }
-  for (const [title, color, items] of sections) {
-    html += `<section class="section"><h2 style="color:${color}">${title}</h2>
-      <div class="card">${items.map(itemHtml).join('')}</div></section>`;
-  }
-  const done = data.items.filter((i) => i.done).sort((a, b) => (b.doneAt || 0) - (a.doneAt || 0));
-  if (done.length) {
-    html += `<section class="section"><h2><button id="toggleDone">${showDone ? '▾' : '▸'} Completati (${done.length})</button></h2>
-      ${showDone ? `<div class="card">${done.map(itemHtml).join('')}</div>` : ''}</section>`;
-  }
-  $('#list').innerHTML = html;
+function goTo(dateStr, newView) {
+  sel = dateStr;
+  if (newView) view = newView;
+  render();
+  window.scrollTo({ top: 0 });
 }
 
-function itemHtml(it) {
-  const when = whenLabel(it);
+function render() {
+  const s = parseYmd(sel);
+  $('#monthLabel').textContent = cap(s.toLocaleDateString('it-IT', { month: 'long', year: 'numeric' }));
+  $('#jumpDate').value = sel;
+  $('#btnToday').hidden = sel === todayStr() && view === 'day';
+  $('#tabDay').classList.toggle('on', view === 'day');
+  $('#tabWeek').classList.toggle('on', view === 'week');
+  renderWeekStrip();
+  $('#list').innerHTML = view === 'day' ? dayHtml() : weekHtml();
+}
+
+function renderWeekStrip() {
+  const start = weekStart(sel);
+  const t = todayStr();
+  let html = '';
+  for (let i = 0; i < 7; i++) {
+    const d = addDays(start, i);
+    const s = ymd(d);
+    const pending = data.items.filter((x) => x.date === s && !x.done);
+    const late = pending.some(isOverdue);
+    html += `<button class="wd ${s === sel ? 'sel' : ''} ${s === t ? 'today' : ''}" data-day="${s}">
+      <span class="wd-name">${d.toLocaleDateString('it-IT', { weekday: 'short' }).slice(0, 3)}</span>
+      <span class="wd-num">${d.getDate()}</span>
+      <span class="wd-dot ${pending.length ? (late ? 'late' : 'has') : ''}"></span>
+    </button>`;
+  }
+  $('#weekDays').innerHTML = html;
+}
+
+function section(title, color, items, opts = {}) {
+  if (!items.length) return '';
+  return `<section class="section"><h2 style="color:${color}">${title}</h2>
+    <div class="card">${items.map((i) => itemHtml(i, opts)).join('')}</div></section>`;
+}
+
+function dayHtml() {
+  const t = todayStr();
+  const rel = relDay(sel);
+  const title = rel ? `${rel} <span class="muted">· ${dayName(sel)}</span>` : cap(dayName(sel));
+  let html = `<div class="day-head">
+      <button class="arrow" data-shift="-1" aria-label="Giorno precedente">‹</button>
+      <h1>${title}</h1>
+      <button class="arrow" data-shift="1" aria-label="Giorno successivo">›</button>
+    </div>`;
+
+  const items = itemsOn(sel);
+  const pend = items.filter((i) => !i.done).length;
+  html += `<p class="summary muted">${pend === 0 ? (items.length ? 'Tutto fatto ✓' : 'Niente in programma') :
+    pend === 1 ? '1 cosa da fare' : `${pend} cose da fare`}</p>`;
+
+  if (sel === t) {
+    html += section('In ritardo', 'var(--red)', pendingSorted().filter((i) => isOverdue(i) && i.date < t));
+  }
+  html += items.length
+    ? `<section class="section"><div class="card">${items.map((i) => itemHtml(i, { showDay: false })).join('')}</div></section>`
+    : `<div class="empty-day">Nessun impegno.<br><span class="small">Tocca <b>Parla</b> o <b>＋</b> per aggiungerne uno.</span></div>`;
+  if (sel === t) html += section('Da ricordare', 'var(--orange)', undated());
+  return html;
+}
+
+function weekHtml() {
+  const start = weekStart(sel);
+  const end = addDays(start, 6);
+  const t = todayStr();
+  let html = `<div class="day-head">
+      <button class="arrow" data-shift="-7" aria-label="Settimana precedente">‹</button>
+      <h1>${start.getDate()} – ${end.toLocaleDateString('it-IT', { day: 'numeric', month: 'long' })}</h1>
+      <button class="arrow" data-shift="7" aria-label="Settimana successiva">›</button>
+    </div>`;
+  for (let i = 0; i < 7; i++) {
+    const s = ymd(addDays(start, i));
+    const items = itemsOn(s);
+    const rel = relDay(s);
+    html += `<section class="section week-day ${s === t ? 'is-today' : ''} ${s < t ? 'past' : ''}">
+      <h2><button data-open-day="${s}">${cap(dayName(s, { weekday: 'long', day: 'numeric' }))}
+        ${rel ? `<span class="badge">${rel}</span>` : ''}</button></h2>
+      ${items.length ? `<div class="card">${items.map((it) => itemHtml(it, { showDay: false })).join('')}</div>`
+                     : `<div class="card none" data-open-day="${s}">—</div>`}
+    </section>`;
+  }
+  html += section('Da ricordare', 'var(--orange)', undated());
+  return html;
+}
+
+function itemHtml(it, { showDay = true } = {}) {
+  const when = whenLabel(it, showDay);
   return `<div class="item ${it.done ? 'done' : ''}" data-id="${it.id}">
     <button class="check-btn" data-check="${it.id}" aria-label="${it.done ? 'Riapri' : 'Segna come fatto'}">${it.done ? '✓' : ''}</button>
     <div class="body">
@@ -132,9 +200,35 @@ $('#list').addEventListener('click', (e) => {
     if (it) { setDone(it, !it.done); commit(); toast(it.done ? 'Fatto ✓' : 'Riaperto'); }
     return;
   }
-  if (e.target.closest('#toggleDone')) { showDone = !showDone; render(); return; }
+  const shift = e.target.closest('[data-shift]');
+  if (shift) { goTo(ymd(addDays(parseYmd(sel), Number(shift.dataset.shift)))); return; }
+  const open = e.target.closest('[data-open-day]');
+  if (open) { goTo(open.dataset.openDay, 'day'); return; }
   const row = e.target.closest('.item');
   if (row) openEditor(findItem(row.dataset.id));
+});
+$('#weekDays').addEventListener('click', (e) => {
+  const b = e.target.closest('[data-day]');
+  if (b) goTo(b.dataset.day, view === 'week' ? 'day' : view);
+});
+$('#prevWeek').onclick = () => goTo(ymd(addDays(parseYmd(sel), -7)));
+$('#nextWeek').onclick = () => goTo(ymd(addDays(parseYmd(sel), 7)));
+$('#btnToday').onclick = () => goTo(todayStr(), 'day');
+$('#tabDay').onclick = () => goTo(sel, 'day');
+$('#tabWeek').onclick = () => goTo(sel, 'week');
+$('#jumpDate').addEventListener('change', (e) => { if (e.target.value) goTo(e.target.value, 'day'); });
+
+// Scorri a destra/sinistra sulla lista per cambiare giorno (o settimana).
+let touchX = null, touchY = null;
+$('#list').addEventListener('touchstart', (e) => { touchX = e.touches[0].clientX; touchY = e.touches[0].clientY; }, { passive: true });
+$('#list').addEventListener('touchend', (e) => {
+  if (touchX === null) return;
+  const dx = e.changedTouches[0].clientX - touchX, dy = e.changedTouches[0].clientY - touchY;
+  touchX = null;
+  if (Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 1.5) {
+    const step = view === 'week' ? 7 : 1;
+    goTo(ymd(addDays(parseYmd(sel), dx < 0 ? step : -step)));
+  }
 });
 
 let toastTimer;
@@ -150,11 +244,13 @@ function openEditor(it) {
   editing = it || null;
   $('#editTitle').textContent = it ? 'Modifica' : 'Nuovo';
   $('#fTitle').value = it?.title || '';
-  $('#fDate').value = it?.date || '';
+  // Un elemento nuovo parte dal giorno che stai guardando.
+  $('#fDate').value = it ? (it.date || '') : (view === 'day' ? sel : '');
   $('#fTime').value = it?.time || '';
   $('#fImportant').checked = !!it?.important;
   $('#fNotes').value = it?.notes || '';
-  document.querySelector(`input[name=kind][value=${it?.kind || 'promemoria'}]`).checked = true;
+  const kind = it?.kind || (it ? 'promemoria' : (view === 'day' ? 'impegno' : 'promemoria'));
+  document.querySelector(`input[name=kind][value=${kind}]`).checked = true;
   $('#btnDelete').hidden = !it;
   $('#editor').showModal();
   if (!it) setTimeout(() => $('#fTitle').focus(), 50);
@@ -216,7 +312,7 @@ async function push() {
   }
 }
 
-/** Scarica la copia online se è più recente (es. dopo aver usato un altro dispositivo). */
+/** Scarica la copia online se è più recente (es. aperta da Safari invece che dall'icona). */
 async function pull() {
   if (!settings.ghToken || !settings.gistId) return;
   try {
@@ -254,7 +350,9 @@ Regole:
   "date" nel formato YYYY-MM-DD, "time" nel formato HH:MM (24 ore) oppure null.
 - Titoli brevi e naturali ("Dentista", "Comprare il latte"); i dettagli nelle note.
 - Puoi fare più azioni insieme.
-- "reply" viene letta ad alta voce: una o due frasi in italiano parlato, niente elenchi, niente emoji, niente id.
+- Se ti chiede cosa ha in programma (oggi, domani, questa settimana, un giorno preciso), rispondi elencando a voce
+  gli impegni di quei giorni, in ordine di orario.
+- "reply" viene letta ad alta voce: frasi brevi in italiano parlato, niente elenchi puntati, niente emoji, niente id.
   Conferma cosa hai fatto con giorno e ora in parole (es. "Segnato: dentista domani alle dieci.").`;
 
 const RESPONSE_SCHEMA = {
@@ -289,12 +387,12 @@ function contextBlock() {
   const now = new Date();
   const lines = ['<contesto>',
     `Adesso: ${now.toLocaleDateString('it-IT', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })}, ore ${nowHM()} (oggi = ${ymd(now)})`,
-    'Lista attuale:'];
+    'Lista attuale (da fare):'];
   const p = pendingSorted();
   if (!p.length) lines.push('(vuota)');
   for (const i of p) {
     let l = `- [${i.id}] ${i.title} | ${i.kind}`;
-    if (i.date) l += ` | ${i.date}${i.time ? ' ' + i.time : ''}`;
+    if (i.date) l += ` | ${dayName(i.date, { weekday: 'long' })} ${i.date}${i.time ? ' ' + i.time : ''}`;
     if (i.important) l += ' | importante';
     if (i.notes) l += ` | note: ${i.notes}`;
     lines.push(l);
@@ -309,13 +407,14 @@ const validDate = (s) => (typeof s === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(s)
 const validTime = (s) => (typeof s === 'string' && /^\d{1,2}:\d{2}$/.test(s) ? s.padStart(5, '0') : null);
 
 function applyActions(actions) {
-  let changed = 0;
+  let changed = 0, lastDate = null;
   for (const a of actions || []) {
     if (a.op === 'add') {
       if (!a.title?.trim()) continue;
       const date = validDate(a.date);
       addItem({ title: a.title.trim(), kind: a.kind === 'impegno' ? 'impegno' : 'promemoria', date,
                 time: date ? validTime(a.time) : null, notes: a.notes?.trim() || null, important: !!a.important });
+      if (date) lastDate = date;
       changed++;
       continue;
     }
@@ -328,13 +427,15 @@ function applyActions(actions) {
       if (a.title?.trim()) it.title = a.title.trim();
       if (a.kind === 'impegno' || a.kind === 'promemoria') it.kind = a.kind;
       if (a.clearDate) { it.date = null; it.time = null; }
-      if (validDate(a.date)) { it.date = a.date; it.time = 'time' in a ? validTime(a.time) : it.time; }
+      if (validDate(a.date)) { it.date = a.date; it.time = 'time' in a ? validTime(a.time) : it.time; lastDate = a.date; }
       else if ('time' in a && it.date) it.time = validTime(a.time);
       if ('notes' in a) it.notes = a.notes?.trim() || null;
       if (typeof a.important === 'boolean') it.important = a.important;
     }
     changed++;
   }
+  // Dopo la conversazione mostra il giorno dell'ultimo impegno aggiunto o spostato.
+  if (lastDate) { sel = lastDate; view = 'day'; }
   if (changed) commit();
 }
 
@@ -368,7 +469,58 @@ async function askAI(userText) {
   return (out.reply || 'Fatto.').trim();
 }
 
-// ───────────────────────── Voce ─────────────────────────
+// ───────────────────────── Voce: sintesi (l'assistente parla) ─────────────────────────
+const TTS = 'speechSynthesis' in window;
+let ttsUnlocked = false;
+let voices = [];
+
+function loadVoices() {
+  if (!TTS) return;
+  voices = speechSynthesis.getVoices().filter((v) => (v.lang || '').replace('_', '-').toLowerCase().startsWith('it'));
+}
+if (TTS) { loadVoices(); speechSynthesis.addEventListener?.('voiceschanged', loadVoices); }
+
+function chosenVoice() {
+  if (!voices.length) loadVoices();
+  return voices.find((v) => v.voiceURI === settings.voiceURI)
+    || voices.find((v) => /premium|enhanced|avanzat/i.test(v.name))
+    || voices.find((v) => /alice|federica|luca|paola/i.test(v.name))
+    || voices[0] || null;
+}
+
+/** Safari su iPhone fa parlare la pagina solo dopo un tocco: va "sbloccata" dentro un gesto. */
+function unlockTTS() {
+  if (!TTS || ttsUnlocked) return;
+  const u = new SpeechSynthesisUtterance(' ');
+  u.volume = 0;
+  speechSynthesis.speak(u);
+  ttsUnlocked = true;
+}
+
+function speakRaw(text, onDone) {
+  speechSynthesis.cancel();
+  const u = new SpeechSynthesisUtterance(text);
+  u.lang = 'it-IT';
+  const v = chosenVoice();
+  if (v) u.voice = v;
+  u.rate = 1;
+  let finished = false;
+  const done = () => { if (finished) return; finished = true; clearTimeout(watchdog); onDone?.(); };
+  u.onend = done;
+  u.onerror = done;
+  // Se iOS "dimentica" di avvisare la fine, andiamo avanti comunque.
+  const watchdog = setTimeout(done, 4000 + text.length * 85);
+  // Piccola pausa: dopo il microfono iOS deve rimettere l'audio sull'altoparlante.
+  setTimeout(() => { speechSynthesis.speak(u); if (speechSynthesis.paused) speechSynthesis.resume(); }, 300);
+}
+
+function speak(text) {
+  if (!settings.speak || !TTS) { afterReply(); return; }
+  setPhase('speaking');
+  speakRaw(text, () => { if (phase === 'speaking') afterReply(); });
+}
+
+// ───────────────────────── Voce: ascolto ─────────────────────────
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 let phase = 'idle';           // idle | listening | thinking | speaking
 let rec = null, silenceTimer = null, liveText = '';
@@ -397,7 +549,7 @@ function listen() {
     return;
   }
   stopListening();
-  speechSynthesis.cancel();
+  if (TTS) speechSynthesis.cancel();
   liveText = '';
   $('#live').textContent = '';
   rec = new SR();
@@ -407,8 +559,7 @@ function listen() {
   rec.onresult = (e) => {
     liveText = Array.from(e.results).map((r) => r[0].transcript).join('');
     $('#live').textContent = liveText;
-    // Pausa dopo l'ultima parola = frase finita.
-    armSilence(1600);
+    armSilence(1600);   // pausa dopo l'ultima parola = frase finita
   };
   rec.onerror = (e) => {
     if (e.error === 'not-allowed' || e.error === 'service-not-allowed') {
@@ -455,54 +606,53 @@ async function submit(text) {
   }
 }
 
-let itVoice = null;
-function pickVoice() {
-  const voices = speechSynthesis.getVoices().filter((v) => v.lang?.replace('_', '-').startsWith('it'));
-  // Preferisci le voci "Avanzate"/"Premium" se installate sull'iPhone.
-  itVoice = voices.find((v) => /premium|enhanced|avanzat/i.test(v.name)) || voices[0] || null;
-}
-if ('speechSynthesis' in window) { pickVoice(); speechSynthesis.onvoiceschanged = pickVoice; }
-
-function speak(text) {
-  if (!settings.speak || !('speechSynthesis' in window)) { afterReply(); return; }
-  const u = new SpeechSynthesisUtterance(text);
-  u.lang = 'it-IT';
-  if (itVoice) u.voice = itVoice;
-  u.rate = 1.05;
-  u.onend = () => { if (phase === 'speaking') afterReply(); };
-  u.onerror = () => { if (phase === 'speaking') afterReply(); };
-  setPhase('speaking');
-  speechSynthesis.speak(u);
-}
 function afterReply() {
   if (settings.continuous && SR && $('#assistant').open) listen(); else setPhase('idle');
 }
 
+function updateVoiceToggle() {
+  $('#btnVoiceToggle').textContent = settings.speak ? '🔊' : '🔇';
+  $('#btnVoiceToggle').setAttribute('aria-label', settings.speak ? 'Voce attiva' : 'Voce disattivata');
+}
+
 function openAssistant() {
+  unlockTTS();
   aiHistory = [];
   $('#chat').querySelectorAll('.bubble').forEach((b) => b.remove());
   $('#hints').hidden = false;
+  updateVoiceToggle();
   $('#assistant').showModal();
   setPhase('idle');
   if (SR) listen(); else setTimeout(() => $('#typeInput').focus(), 100);
 }
 function closeAssistant() {
   stopListening();
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
+  if (TTS) speechSynthesis.cancel();
   setPhase('idle');
   $('#assistant').close();
+  render();
 }
 
 $('#btnTalk').onclick = openAssistant;
 $('#btnCloseAssistant').onclick = closeAssistant;
 $('#assistant').addEventListener('cancel', (e) => { e.preventDefault(); closeAssistant(); });
+$('#btnVoiceToggle').onclick = () => {
+  unlockTTS();
+  settings.speak = !settings.speak;
+  store.set('settings', settings);
+  updateVoiceToggle();
+  if (!settings.speak && TTS) speechSynthesis.cancel();
+  toast(settings.speak ? 'Risposte a voce attive' : 'Risposte solo scritte');
+};
 $('#btnMic').onclick = () => {
+  unlockTTS();
   if (phase === 'listening') { rec ? rec.stop() : setPhase('idle'); }
   else if (phase === 'speaking') { speechSynthesis.cancel(); listen(); }
   else if (phase === 'idle') listen();
 };
 $('#typeForm').addEventListener('submit', (e) => {
   e.preventDefault();
+  unlockTTS();
   const v = $('#typeInput').value;
   $('#typeInput').value = '';
   $('#typeInput').blur();
@@ -515,7 +665,7 @@ const FALLBACK_MODELS = ['gemini-flash-lite-latest', 'gemini-flash-latest'];
 function fillModels(list) {
   const sel = $('#sModel');
   const all = [...new Set([...FALLBACK_MODELS, ...list, settings.model])];
-  sel.innerHTML = all.map((m) => `<option value="${esc(m)}">${esc(m)}${m === 'gemini-flash-lite-latest' ? ' (consigliato: più richieste gratis)' : ''}</option>`).join('');
+  sel.innerHTML = all.map((m) => `<option value="${esc(m)}">${esc(m)}${m === 'gemini-flash-lite-latest' ? ' (consigliato)' : ''}</option>`).join('');
   sel.value = settings.model;
 }
 
@@ -533,6 +683,15 @@ async function loadModels(key) {
   } catch {}
 }
 
+function fillVoices() {
+  loadVoices();
+  const current = chosenVoice();
+  $('#sVoice').innerHTML = voices.length
+    ? voices.map((v) => `<option value="${esc(v.voiceURI)}">${esc(v.name)}</option>`).join('')
+    : '<option value="">Voce italiana predefinita</option>';
+  if (current) $('#sVoice').value = current.voiceURI;
+}
+
 $('#btnSettings').onclick = () => {
   $('#sGeminiKey').value = settings.geminiKey;
   $('#sGhToken').value = settings.ghToken;
@@ -543,10 +702,18 @@ $('#btnSettings').onclick = () => {
     ? `ID da copiare nello script del widget: ${settings.gistId}`
     : 'Con il token, al primo salvataggio viene creato un Gist segreto e qui comparirà il suo ID.';
   fillModels([]);
+  fillVoices();
   loadModels(settings.geminiKey);
   $('#settings').showModal();
 };
 $('#sGeminiKey').addEventListener('change', (e) => loadModels(e.target.value.trim()));
+$('#sVoice').addEventListener('change', (e) => { settings.voiceURI = e.target.value; });
+$('#btnTestVoice').onclick = () => {
+  unlockTTS();
+  settings.voiceURI = $('#sVoice').value;
+  if (!TTS) { toast('Questo browser non può leggere ad alta voce'); return; }
+  speakRaw('Ciao! Sono l\'assistente di Agenda. Domani alle dieci hai il dentista.');
+};
 $('#settingsForm').addEventListener('submit', () => {
   const hadToken = !!settings.ghToken;
   settings = {
@@ -557,6 +724,7 @@ $('#settingsForm').addEventListener('submit', () => {
     gistId: $('#sGistId').value.trim(),
     speak: $('#sSpeak').checked,
     continuous: $('#sContinuous').checked,
+    voiceURI: $('#sVoice').value || settings.voiceURI,
   };
   store.set('settings', settings);
   if (settings.ghToken) { settings.gistId ? pull() : push(); }
@@ -574,9 +742,14 @@ $('#btnExport').onclick = () => {
 render();
 purgeOld();
 pull();
-// Quando riapri l'app: ridisegna (cambia "oggi"/"in ritardo") e controlla la copia online.
-document.addEventListener('visibilitychange', () => { if (!document.hidden) { render(); pull(); } });
-setInterval(render, 60_000);
-// Apertura diretta dell'assistente: .../index.html#parla (usato dal widget e da Comandi rapidi).
+// Quando riapri l'app: torna a oggi se era cambiato il giorno, e controlla la copia online.
+let lastToday = todayStr();
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) return;
+  if (todayStr() !== lastToday) { lastToday = todayStr(); sel = lastToday; view = 'day'; }
+  render(); pull();
+});
+setInterval(() => { if (!$('#editor').open) render(); }, 60_000);
+// Apertura diretta dell'assistente: .../#parla (usato dal widget).
 if (location.hash === '#parla') { history.replaceState(null, '', location.pathname); setTimeout(openAssistant, 300); }
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js');

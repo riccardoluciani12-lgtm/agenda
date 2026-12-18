@@ -19,14 +19,30 @@
 
 <main id="main">
   <header class="top">
-    <div>
-      <h1 id="today"></h1>
-      <p id="summary" class="muted"></p>
+    <label class="month" title="Vai a una data">
+      <span id="monthLabel"></span> <span class="caret">▾</span>
+      <input type="date" id="jumpDate" aria-label="Vai a una data">
+    </label>
+    <div class="top-actions">
+      <button id="btnToday" class="pill">Oggi</button>
+      <button id="btnSettings" class="icon-btn" aria-label="Impostazioni">
+        <span id="syncDot" class="sync-dot"></span>⚙︎
+      </button>
     </div>
-    <button id="btnSettings" class="icon-btn" aria-label="Impostazioni">
-      <span id="syncDot" class="sync-dot" title="Sincronizzazione"></span>⚙︎
-    </button>
   </header>
+
+  <!-- Striscia della settimana: tocca un giorno, frecce per cambiare settimana -->
+  <div class="weekbar">
+    <button id="prevWeek" class="arrow" aria-label="Settimana precedente">‹</button>
+    <div id="weekDays" class="week-days"></div>
+    <button id="nextWeek" class="arrow" aria-label="Settimana successiva">›</button>
+  </div>
+
+  <div class="seg view-seg" role="tablist">
+    <button id="tabDay" class="on" role="tab">Giorno</button>
+    <button id="tabWeek" role="tab">Settimana</button>
+  </div>
+
   <div id="list"></div>
   <div class="spacer"></div>
 </main>
@@ -45,7 +61,7 @@
       <button type="submit" class="link bold" value="save">Salva</button>
     </header>
     <label class="field"><textarea id="fTitle" rows="2" placeholder="Cosa devi fare o ricordare?" required></textarea></label>
-    <div class="seg">
+    <div class="seg kind-seg">
       <label><input type="radio" name="kind" value="impegno"><span>📅 Impegno</span></label>
       <label><input type="radio" name="kind" value="promemoria" checked><span>💡 Da ricordare</span></label>
     </div>
@@ -62,6 +78,7 @@
 <!-- Assistente vocale -->
 <dialog id="assistant" class="full">
   <header class="sheet-head">
+    <button type="button" id="btnVoiceToggle" class="icon-btn" aria-label="Voce attiva">🔊</button>
     <strong>Assistente</strong>
     <button type="button" id="btnCloseAssistant" class="icon-btn" aria-label="Chiudi">✕</button>
   </header>
@@ -72,8 +89,8 @@
       <p>“Ricordami di comprare il latte”</p>
       <p>“Ho fatto la spesa”</p>
       <p>“Sposta il dentista a giovedì alle 15”</p>
-      <p>“Cosa ho in programma oggi?”</p>
-      <p class="small">Di' “è tutto” per chiudere.</p>
+      <p>“Cosa ho in programma questa settimana?”</p>
+      <p class="small">Di' “è tutto” per chiudere. Se non senti la voce, controlla che l'iPhone non sia in modalità silenziosa.</p>
     </div>
   </div>
   <p id="live" class="live"></p>
@@ -111,6 +128,8 @@
     <h3>Voce</h3>
     <label class="check"><input type="checkbox" id="sSpeak"> Leggi le risposte ad alta voce</label>
     <label class="check"><input type="checkbox" id="sContinuous"> Conversazione continua</label>
+    <label class="field"><span>Voce</span><select id="sVoice"></select></label>
+    <button type="button" id="btnTestVoice" class="plain">▶︎ Prova la voce</button>
 
     <h3>Dati</h3>
     <button type="button" id="btnExport" class="plain">Esporta copia (JSON)</button>
