@@ -153,7 +153,7 @@ function dayHtml() {
   }
   html += items.length
     ? `<section class="section"><div class="card">${items.map((i) => itemHtml(i, { showDay: false })).join('')}</div></section>`
-    : `<div class="empty-day">Nessun impegno.<br><span class="small">Tocca <b>Parla</b> o <b>＋</b> per aggiungerne uno.</span></div>`;
+    : `<div class="empty-day">Nessun impegno.<br><span class="small">Tocca <b>＋</b> o dai due colpetti dietro al telefono.<br>Tieni premuto un impegno per spostarlo su un altro giorno.</span></div>`;
   if (sel === t) html += section('Da ricordare', 'var(--orange)', undated());
   return html;
 }
@@ -194,6 +194,7 @@ function itemHtml(it, { showDay = true } = {}) {
 }
 
 $('#list').addEventListener('click', (e) => {
+  if (Date.now() < ignoreClickUntil) { e.preventDefault(); e.stopPropagation(); return; }
   const check = e.target.closest('[data-check]');
   if (check) {
     const it = findItem(check.dataset.check);
@@ -230,6 +231,130 @@ $('#list').addEventListener('touchend', (e) => {
     goTo(ymd(addDays(parseYmd(sel), dx < 0 ? step : -step)));
   }
 });
+
+// ───────────────────────── Sposta tenendo premuto e trascinando ─────────────────────────
+// Tieni premuto un impegno (mezzo secondo), poi trascinalo su un giorno della striscia in alto
+// o, nella vista Settimana, sul giorno che vuoi. Sulle frecce ‹ › della striscia cambia settimana.
+let ignoreClickUntil = 0;
+(function setupDrag() {
+  const css = document.createElement('style');
+  css.textContent = `
+    .item { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
+    .drag-ghost { position: fixed; z-index: 2000; pointer-events: none; left: 0; top: 0;
+      background: var(--card, #1c1c1e); border-radius: 14px; box-shadow: 0 12px 34px rgba(0,0,0,.45);
+      transform: scale(1.04); opacity: .95; width: min(86vw, 420px); }
+    .item.drag-source { opacity: .3; }
+    body.dragging { overflow: hidden; touch-action: none; }
+    body.dragging .wd, body.dragging .week-day, body.dragging #prevWeek, body.dragging #nextWeek { transition: background .12s; }
+    .drop-hover { background: var(--accent, #0a84ff) !important; border-radius: 12px; }
+    .drop-hover .wd-num, .drop-hover .wd-name, .drop-hover h2 button { color: #fff !important; }
+    .drag-hint { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(env(safe-area-inset-bottom) + 96px);
+      z-index: 2001; background: rgba(0,0,0,.8); color: #fff; padding: 8px 14px; border-radius: 16px;
+      font: 500 15px -apple-system, system-ui, sans-serif; pointer-events: none; }`;
+  document.head.append(css);
+
+  let timer = null, startX = 0, startY = 0, itemId = null, srcEl = null;
+  let ghost = null, hint = null, target = null, overArrow = null, arrowTimer = null;
+
+  const targetAt = (x, y) => {
+    const el = document.elementFromPoint(x, y);
+    if (!el) return null;
+    const arrow = el.closest('#prevWeek, #nextWeek');
+    if (arrow) return { arrow };
+    const wd = el.closest('#weekDays [data-day]');
+    if (wd) return { el: wd, day: wd.dataset.day };
+    const wk = el.closest('.week-day');
+    if (wk) { const d = wk.querySelector('[data-open-day]')?.dataset.openDay; if (d) return { el: wk, day: d }; }
+    return null;
+  };
+
+  function begin(x, y) {
+    const it = findItem(itemId);
+    if (!it || !srcEl) return;
+    touchX = null;                                   // niente cambio giorno con lo swipe durante il trascinamento
+    navigator.vibrate?.(15);
+    document.body.classList.add('dragging');
+    srcEl.classList.add('drag-source');
+    ghost = srcEl.cloneNode(true);
+    ghost.classList.remove('drag-source');
+    ghost.classList.add('drag-ghost');
+    document.body.append(ghost);
+    hint = document.createElement('div');
+    hint.className = 'drag-hint';
+    hint.textContent = view === 'week' ? 'Lascia su un giorno per spostarlo' : 'Portalo su un giorno in alto';
+    document.body.append(hint);
+    move(x, y);
+  }
+
+  function move(x, y) {
+    if (!ghost) return;
+    ghost.style.transform = `translate(${x - ghost.offsetWidth / 2}px, ${y - 28}px) scale(1.04)`;
+    const t = targetAt(x, y);
+    if (target?.el) target.el.classList.remove('drop-hover');
+    target = t && t.day ? t : null;
+    if (target) {
+      target.el.classList.add('drop-hover');
+      hint.textContent = 'Sposta a ' + (relDay(target.day) || dayName(target.day, { weekday: 'long', day: 'numeric', month: 'long' })).toLowerCase();
+    }
+    // Fermo sopra una freccia: cambia settimana.
+    const a = t && t.arrow ? t.arrow : null;
+    if (a !== overArrow) {
+      clearTimeout(arrowTimer); overArrow = a;
+      if (a) arrowTimer = setTimeout(function flip() {
+        sel = ymd(addDays(parseYmd(sel), a.id === 'nextWeek' ? 7 : -7));
+        renderWeekStrip();
+        arrowTimer = setTimeout(flip, 900);
+      }, 600);
+    }
+  }
+
+  function finish(drop) {
+    clearTimeout(timer); timer = null;
+    clearTimeout(arrowTimer); overArrow = null;
+    if (!ghost) { itemId = null; srcEl = null; return; }
+    const day = drop && target ? target.day : null;
+    ghost.remove(); hint?.remove(); ghost = hint = null;
+    target?.el?.classList.remove('drop-hover'); target = null;
+    document.body.classList.remove('dragging');
+    srcEl?.classList.remove('drag-source');
+    ignoreClickUntil = Date.now() + 450;
+    const it = findItem(itemId);
+    itemId = null; srcEl = null;
+    if (it && day && day !== it.date) {
+      it.date = day;
+      it.kind = 'impegno';
+      if (it.done && day >= todayStr()) setDone(it, false);
+      commit();
+      toast('Spostato a ' + (relDay(day) || dayName(day, { weekday: 'long', day: 'numeric', month: 'long' })).toLowerCase());
+    } else {
+      render();
+    }
+  }
+
+  function press(e, x, y) {
+    const row = e.target.closest('.item');
+    if (!row || e.target.closest('[data-check]')) return;
+    itemId = row.dataset.id; srcEl = row; startX = x; startY = y;
+    clearTimeout(timer);
+    timer = setTimeout(() => { timer = null; begin(startX, startY); }, 450);
+  }
+  function drag(e, x, y) {
+    if (ghost) { e.cancelable && e.preventDefault(); move(x, y); return; }
+    if (timer && Math.hypot(x - startX, y - startY) > 10) { clearTimeout(timer); timer = null; itemId = null; srcEl = null; }
+  }
+
+  // Dita (iPhone)
+  $('#list').addEventListener('touchstart', (e) => { if (e.touches.length === 1) press(e, e.touches[0].clientX, e.touches[0].clientY); }, { passive: true });
+  document.addEventListener('touchmove', (e) => drag(e, e.touches[0].clientX, e.touches[0].clientY), { passive: false });
+  document.addEventListener('touchend', () => finish(true));
+  document.addEventListener('touchcancel', () => finish(false));
+  // Mouse (computer)
+  $('#list').addEventListener('mousedown', (e) => { if (e.button === 0) press(e, e.clientX, e.clientY); });
+  document.addEventListener('mousemove', (e) => drag(e, e.clientX, e.clientY));
+  document.addEventListener('mouseup', () => finish(true));
+  // Niente menu di sistema con la pressione lunga.
+  $('#list').addEventListener('contextmenu', (e) => { if (e.target.closest('.item')) e.preventDefault(); });
+})();
 
 let toastTimer;
 function toast(msg) {
@@ -620,6 +745,7 @@ async function askAI(userText) {
   const json = await r.json().catch(() => ({}));
   if (!r.ok) {
     const msg = json.error?.message || `errore ${r.status}`;
+    if (r.status === 503 || /overloaded|high demand/i.test(msg)) throw new Error('Gemini è pieno in questo momento (succede soprattutto la sera): riprova tra qualche minuto. Le aggiunte nuove funzionano lo stesso.');
     if (r.status === 429) throw new Error('Limite gratuito di Gemini raggiunto: riprova tra un minuto (o domani se è il limite giornaliero). Intanto puoi aggiungere a mano con ＋.');
     if (r.status === 400 && /API key/i.test(msg)) throw new Error('La chiave Gemini non è valida.');
     if (r.status === 404) throw new Error(`Il modello “${settings.model}” non è disponibile: scegline un altro nelle Impostazioni.`);
@@ -803,6 +929,9 @@ function closeAssistant() {
 }
 
 $('#btnTalk').onclick = openAssistant;
+// Il pulsante Parla non serve più: si parla con il doppio tocco sul retro (Comando Rapido). Resta solo ＋.
+$('#btnTalk').style.display = 'none';
+document.querySelector('nav.bottom').style.justifyContent = 'flex-end';
 $('#btnCloseAssistant').onclick = closeAssistant;
 $('#assistant').addEventListener('cancel', (e) => { e.preventDefault(); closeAssistant(); });
 $('#btnVoiceToggle').onclick = () => {
@@ -929,11 +1058,30 @@ function showSayCard(title, text, isError) {
   if (!isError) setTimeout(() => card.remove(), 9000);
 }
 
+/** true se la frase chiede di modificare qualcosa che c'è già, o è una domanda. */
+function needsAI(text) {
+  const t = ' ' + text.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '') + ' ';
+  return /\?/.test(t) ||
+    /\b(sposta|spostami|sposti|rimanda|rinvia|anticipa|posticipa|cambia|cambiami|modifica|correggi|rinomina|cancella|cancellami|elimina|togli|toglimi|rimuovi|annulla|annullato|annullata|completato|completata|segna come|ho fatto|ho finito|ho gia|fatto il|fatta la|fatto la|fatti|non devo piu|non c'e piu|salta|saltato)\b/.test(t) ||
+    /^\s*(cosa|che cosa|cos'|quando|quali|quale|quanti|dimmi|leggimi|ho qualcosa|ho impegni|che ho)\b/.test(t.trim());
+}
+
+/** Aggiunge senza passare da Gemini: giorno, ora e titolo li legge l'app dalla frase. */
+function addLocally(text) {
+  const w = parseWhen(text);
+  const title = titleFrom(text) || text.trim();
+  const done = applyActions([{ op: 'add', title, kind: w.date ? 'impegno' : 'promemoria', date: w.date, time: w.time }], text);
+  render();
+  return done.join(' ') || 'Non ho capito, puoi ripetere?';
+}
+
 async function handleSay(text) {
   showSayCard('Hai detto', `“${text}”`);
   try {
     await pull();                       // prima i dati aggiornati, così non sovrascrivi niente
-    const reply = await askAI(text);
+    // Le aggiunte le fa l'app da sola (veloce, funziona anche se Gemini è pieno).
+    // Gemini serve solo per spostare, cancellare, segnare come fatto o rispondere a domande.
+    const reply = needsAI(text) ? await askAI(text) : addLocally(text);
     render();
     showSayCard(`Hai detto: “${text}”`, reply);
     if (settings.speak && TTS) { try { speakRaw(reply); } catch {} }
